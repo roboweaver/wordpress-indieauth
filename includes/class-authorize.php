@@ -363,7 +363,8 @@ class Authorize {
 	 */
 	public function verify_access_token( $token ) {
 		$tokens = new Tokens( 'access' );
-		$return = $tokens->get( $token );
+		// Not moving a token from user meta to a post here, that would ask for the current user while it is being determined.
+		$return = $tokens->get( $token, true, false );
 		if ( empty( $return ) ) {
 			// Not logged here, the token may belong to another plugin. Logged in rest_request_after_callbacks() if the request fails.
 			return new OAuth_Response(

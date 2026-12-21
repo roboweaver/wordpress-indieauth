@@ -216,6 +216,7 @@ Project and support maintained on github at [indieweb/wordpress-indieauth](https
 * Deprecate `Token\Generic::renew()` and `Token\Generic::noexpire()`, use the same methods of `IndieAuth\Tokens`
 * Fix "Last Accessed" in the token list, it was never stored. It is updated at most once per hour
 * Fix a token lookup that called `WP_Query` while WordPress was still determining the current user, which made every request with a bearer token recurse until PHP ran out of memory (#388)
+* Fix a recursion for tokens that are still in user meta: they are verified from user meta while WordPress determines the current user, and moved to the post type when the request ends (#388)
 
 ### 5.1.0
 
