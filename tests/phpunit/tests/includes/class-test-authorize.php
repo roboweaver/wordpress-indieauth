@@ -70,7 +70,7 @@ class Test_Authorize extends WP_UnitTestCase {
 	 * (case-insensitive) is treated as a PHP4-style constructor on PHP < 8.0, which
 	 * bypasses the PHPUnit TestCase constructor and breaks the whole test class.
 	 */
-	// A token issued before tokens became posts still logs the user in, and is moved.
+	// A token issued before tokens became posts still logs the user in, and is moved once the request is done.
 	public function test_authorize_with_access_token_from_user_meta() {
 		$legacy = new Token_User( '_indieauth_token_', self::$author_id );
 		$token  = $legacy->set( array( 'issued_by' => rest_url( 'indieauth/1.0/token' ) ) + static::$test_token );
@@ -80,6 +80,9 @@ class Test_Authorize extends WP_UnitTestCase {
 		$authorize             = new Indieauth_Authorize();
 
 		$this->assertEquals( self::$author_id, $authorize->determine_current_user( false ) );
+		// Not while the user is being determined, creating a post would ask for the current user.
+		$this->assertCount( 1, $legacy->get_all() );
+		$this->run_shutdown();
 		$this->assertSame( array(), $legacy->get_all() );
 		$this->assertCount( 1, ( new Tokens( 'access', self::$author_id ) )->get_all() );
 	}
@@ -361,6 +364,109 @@ class Test_Authorize extends WP_UnitTestCase {
 	public function test_unknown_token_does_not_recurse_while_determining_the_user() {
 		$this->register_test_routes();
 		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . str_repeat( 'ab', 32 );
+		$authorize = new Indieauth_Authorize();
+		$authorize->load();
+		$this->start_request_without_current_user();
+		$response = rest_do_request( new WP_REST_Request( 'GET', '/indieauth-test/1.0/protected' ) );
+		$this->assertEquals( 401, $response->get_status() );
+	}
+
+	/**
+	 * Runs the shutdown actions, without the one that flushes the output buffers of the test runner.
+	 */
+	private function run_shutdown() {
+		remove_action( 'shutdown', 'wp_ob_end_flush_all', 1 );
+		do_action( 'shutdown' );
+		add_action( 'shutdown', 'wp_ob_end_flush_all', 1, 0 );
+	}
+
+	/**
+	 * Issues a token the way plugin versions before tokens became posts did.
+	 *
+	 * @param string $prefix User meta prefix.
+	 * @param int    $expiry Seconds until the token expires, negative for an expired token.
+	 * @return string The token.
+	 */
+	private function set_legacy_token( $prefix = '_indieauth_token_', $expiry = 300 ) {
+		$legacy = new Token_User( $prefix, self::$author_id );
+		return $legacy->set( array( 'issued_by' => rest_url( 'indieauth/1.0/token' ) ) + static::$test_token, $expiry );
+	}
+
+	// A token still in user meta must not create a post while the user is determined, that asks for the user again (#388).
+	public function test_legacy_token_does_not_recurse_while_determining_the_user() {
+		$token = $this->set_legacy_token();
+		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+		$authorize = new Indieauth_Authorize();
+		$authorize->load();
+		$this->start_request_without_current_user();
+		$response = rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/users/me' ) );
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertSame( self::$author_id, $response->get_data()['id'] );
+		// Verified from user meta only, not moved yet.
+		$legacy = new Token_User( '_indieauth_token_', self::$author_id );
+		$this->assertCount( 1, $legacy->get_all() );
+		$this->assertSame( 0, count( get_posts( array( 'post_type' => Tokens::POST_TYPE, 'post_status' => 'indieauth_access', 'author' => self::$author_id, 'fields' => 'ids' ) ) ) );
+	}
+
+	// Once the request is done the token is moved, it works from there and can be revoked.
+	public function test_legacy_token_is_moved_on_shutdown_and_still_works() {
+		$token = $this->set_legacy_token();
+		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+		$authorize = new Indieauth_Authorize();
+		$authorize->load();
+		$this->start_request_without_current_user();
+		$this->assertSame( self::$author_id, wp_get_current_user()->ID );
+		$this->run_shutdown();
+		// Moved, in one store only.
+		$this->assertSame( array(), ( new Token_User( '_indieauth_token_', self::$author_id ) )->get_all() );
+		$tokens = new Tokens( 'access', self::$author_id );
+		$this->assertCount( 1, $tokens->get_all() );
+		// A second shutdown does not add a second post.
+		$this->run_shutdown();
+		$this->assertCount( 1, $tokens->get_all() );
+		$this->start_request_without_current_user();
+		$response = rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/users/me' ) );
+		$this->assertEquals( 200, $response->get_status() );
+		$this->assertSame( self::$author_id, $response->get_data()['id'] );
+		// Revoking it removes it for good.
+		$this->assertTrue( $tokens->revoke( $token ) );
+		$this->assertFalse( $tokens->get( $token ) );
+		$this->assertSame( array(), ( new Token_User( '_indieauth_token_', self::$author_id ) )->get_all() );
+	}
+
+	// Revoking a token while it still is in user meta must not bring it back on shutdown.
+	public function test_legacy_token_revoked_before_shutdown_stays_revoked() {
+		$token = $this->set_legacy_token();
+		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+		$authorize = new Indieauth_Authorize();
+		$authorize->load();
+		$this->start_request_without_current_user();
+		$this->assertSame( self::$author_id, wp_get_current_user()->ID );
+		$tokens = new Tokens( 'access', self::$author_id );
+		$this->assertTrue( $tokens->revoke( $token ) );
+		$this->run_shutdown();
+		$this->assertFalse( $tokens->get( $token ) );
+		$this->assertSame( array(), $tokens->get_all() );
+	}
+
+	public function test_expired_legacy_token_is_unauthorized() {
+		$this->register_test_routes();
+		$token = $this->set_legacy_token( '_indieauth_token_', -30 );
+		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+		$authorize = new Indieauth_Authorize();
+		$authorize->load();
+		$this->start_request_without_current_user();
+		$response = rest_do_request( new WP_REST_Request( 'GET', '/indieauth-test/1.0/protected' ) );
+		$this->assertEquals( 401, $response->get_status() );
+		$this->run_shutdown();
+		$this->assertSame( array(), ( new Tokens( 'access', self::$author_id ) )->get_all() );
+	}
+
+	public function test_revoked_legacy_token_is_unauthorized() {
+		$this->register_test_routes();
+		$token = $this->set_legacy_token();
+		$this->assertTrue( ( new Tokens( 'access', self::$author_id ) )->revoke( $token ) );
+		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
 		$authorize = new Indieauth_Authorize();
 		$authorize->load();
 		$this->start_request_without_current_user();
