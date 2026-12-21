@@ -16,7 +16,11 @@
 		</strong>
 	</p>
 		<?php
-	} elseif ( wp_parse_url( $client_id, PHP_URL_HOST ) !== wp_parse_url( $redirect_uri, PHP_URL_HOST ) ) {
+	} elseif (
+		wp_parse_url( $client_id, PHP_URL_HOST ) !== wp_parse_url( $redirect_uri, PHP_URL_HOST )
+		// A redirect the client itself publishes is what the specification asks for, so it is not a mismatch.
+		&& ! \IndieAuth\Rest\Authorization_Controller::is_published_redirect_uri( $client_id, $redirect_uri )
+	) {
 		?>
 	<p class="notice notice-error redirect">
 		<strong> ⚠️  <?php esc_html_e( 'The redirect URL this app is using does not match the domain of the client ID.', 'indieauth' ); ?> </strong>
