@@ -1,6 +1,9 @@
 <div class="notices">
 	<?php
 	$redirect_scheme = \IndieAuth\get_redirect_uri_scheme( $redirect_uri );
+	// A redirect the client itself publishes is what the specification asks for, so it is not a mismatch.
+	$redirect_hosts_differ = wp_parse_url( $client_id, PHP_URL_HOST ) !== wp_parse_url( $redirect_uri, PHP_URL_HOST );
+	$redirect_is_published = $redirect_hosts_differ && \IndieAuth\Rest\Authorization_Controller::is_published_redirect_uri( $client_id, $redirect_uri );
 	if ( $redirect_scheme && ! in_array( $redirect_scheme, array( 'http', 'https' ), true ) ) {
 		// A custom scheme has no domain to compare, so the mismatch notice would be misleading.
 		?>
@@ -17,10 +20,22 @@
 	</p>
 		<?php
 	} elseif (
-		wp_parse_url( $client_id, PHP_URL_HOST ) !== wp_parse_url( $redirect_uri, PHP_URL_HOST )
-		// A redirect the client itself publishes is what the specification asks for, so it is not a mismatch.
-		&& ! \IndieAuth\Rest\Authorization_Controller::is_published_redirect_uri( $client_id, $redirect_uri )
+		$redirect_scheme
+		&& $redirect_hosts_differ
+		&& \IndieAuth\is_loopback_url( $redirect_uri )
+		&& $redirect_is_published
 	) {
+		// A published loopback redirect, RFC 8252 section 7.3, returns to a program on this computer.
+		?>
+	<p class="notice notice-warning redirect loopback">
+		<strong> 💻
+		<?php
+			esc_html_e( 'This app will return you to a program running on this computer. Only continue if you started this sign-in from that program.', 'indieauth' );
+		?>
+		</strong>
+	</p>
+		<?php
+	} elseif ( $redirect_hosts_differ && ! $redirect_is_published ) {
 		?>
 	<p class="notice notice-error redirect">
 		<strong> ⚠️  <?php esc_html_e( 'The redirect URL this app is using does not match the domain of the client ID.', 'indieauth' ); ?> </strong>
