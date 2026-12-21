@@ -771,4 +771,45 @@ class Test_Authorization_Controller extends WP_UnitTestCase {
 		$output = $this->render_consent( 'https://app.example.com/', 'https://other.example.net/cb', 'create', array( 'https://other.example.net/cb' ) );
 		$this->assertStringNotContainsString( 'redirect loopback', $output );
 	}
+	// A plugin can remove the redirect notice.
+	public function test_redirect_notice_filter_can_remove_notice() {
+		$none = '__return_empty_string';
+		add_filter( 'indieauth_verify_redirect_uri', '__return_true' );
+		$output = $this->render_consent( 'https://app.example.com/', 'https://other.example.net/cb' );
+		remove_filter( 'indieauth_verify_redirect_uri', '__return_true' );
+		$this->assertStringContainsString( 'notice notice-error redirect', $output, 'Without the filter the notice shows.' );
+		add_filter( 'indieauth_verify_redirect_uri', '__return_true' );
+		add_filter( 'indieauth_redirect_notice', $none );
+		$output = $this->render_consent( 'https://app.example.com/', 'https://other.example.net/cb' );
+		remove_filter( 'indieauth_redirect_notice', $none );
+		remove_filter( 'indieauth_verify_redirect_uri', '__return_true' );
+		$this->assertStringNotContainsString( 'notice notice-error redirect', $output );
+	}
+	// A plugin can pick another notice and receives the redirect and client.
+	public function test_redirect_notice_filter_can_change_notice_and_gets_arguments() {
+		$args   = array();
+		$change = function ( $notice, $redirect_uri, $client_id ) use ( &$args ) {
+			$args = array( $notice, $redirect_uri, $client_id );
+			return 'loopback';
+		};
+		add_filter( 'indieauth_redirect_notice', $change, 10, 3 );
+		$output = $this->render_consent( 'https://app.example.com/', 'https://app.example.com/cb' );
+		remove_filter( 'indieauth_redirect_notice', $change, 10 );
+		$this->assertSame( array( '', 'https://app.example.com/cb', 'https://app.example.com/' ), $args );
+		$this->assertStringContainsString( 'redirect loopback', $output );
+	}
+	// The filter sees the default notice name.
+	public function test_redirect_notice_filter_default_values() {
+		$seen    = array();
+		$capture = function ( $notice ) use ( &$seen ) {
+			$seen[] = $notice;
+			return $notice;
+		};
+		add_filter( 'indieauth_redirect_notice', $capture );
+		$this->render_consent( 'https://app.example.com/', 'com.example.app:/cb', 'create', array( 'com.example.app:/cb' ) );
+		$this->render_consent( 'https://app.example.com/', 'http://127.0.0.1:53682/cb', 'create', array( 'http://127.0.0.1:53682/cb' ) );
+		$this->render_consent( 'http://localhost:8080/', 'http://127.0.0.1:53821/cb' );
+		remove_filter( 'indieauth_redirect_notice', $capture );
+		$this->assertSame( array( 'custom-scheme', 'loopback', 'mismatch' ), $seen );
+	}
 }
