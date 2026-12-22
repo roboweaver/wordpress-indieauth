@@ -201,6 +201,9 @@ Project and support maintained on github at [indieweb/wordpress-indieauth](https
 
 ### Unreleased
 
+* Do not warn that the redirect URL does not match the client ID when the client publishes that redirect URL in its client metadata (#PR_NUMBER)
+* Tell the user that a published loopback redirect URL (RFC 8252), such as `http://127.0.0.1:53682/callback`, returns to a program on this computer (#PR_NUMBER)
+* Add the `indieauth_redirect_notice` filter to change or remove the notice about the redirect URL on the consent screen (#PR_NUMBER)
 * Add `client_id_metadata_document_supported` and `token_endpoint_auth_methods_supported` to the server metadata (#361)
 * Store the time the user logged in (`auth_time`) with authorization codes and carry it, unchanged, to access and refresh tokens. Introspection returns it (#362)
 * Accept custom URI scheme redirect URLs for native apps, such as `com.example.app:/callback` (RFC 8252). They must exactly match a redirect URL published by the client, and the consent screen says the user will be returned to an app. `javascript`, `data`, `vbscript`, `file`, `blob` and `filesystem` are always rejected; more schemes can be blocked with the `indieauth_blocked_redirect_schemes` filter. The consent screen is no longer shown for a `redirect_uri` the client has not published (#367)
@@ -212,6 +215,8 @@ Project and support maintained on github at [indieweb/wordpress-indieauth](https
 * Store access and refresh tokens as a private post type instead of user meta. Existing tokens keep working and are moved when they are used or listed (#232)
 * Deprecate `Token\Generic::renew()` and `Token\Generic::noexpire()`, use the same methods of `IndieAuth\Tokens`
 * Fix "Last Accessed" in the token list, it was never stored. It is updated at most once per hour
+* Fix a token lookup that called `WP_Query` while WordPress was still determining the current user, which made every request with a bearer token recurse until PHP ran out of memory (#388)
+* Fix a recursion for tokens that are still in user meta: they are verified from user meta while WordPress determines the current user, and moved to the post type when the request ends (#388)
 
 ### 5.1.0
 

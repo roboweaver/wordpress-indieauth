@@ -402,6 +402,28 @@ class Test_Token_Controller extends WP_UnitTestCase {
 		static::$test_auth_code['scope'] = 'create';
 	}
 
+	// A refresh token still in user meta is redeemed once, and the new tokens are posts.
+	public function test_legacy_refresh_token_grant_type() {
+		$legacy        = new Token_User( '_indieauth_refresh_', self::$author_id );
+		$refresh_token = $legacy->set( array( 'issued_by' => rest_url( 'indieauth/1.0/token' ) ) + static::$refresh_token, 300 );
+		$params        = array(
+			'grant_type'    => 'refresh_token',
+			'refresh_token' => $refresh_token,
+			'client_id'     => static::$refresh_token['client_id'],
+		);
+		$response = $this->create_form( 'POST', $params );
+		$this->assertEquals( 200, $response->get_status(), 'Response: ' . wp_json_encode( $response ) );
+		$data = $response->get_data();
+		$this->assertNotEmpty( $data['access_token'] );
+		$this->assertNotEmpty( $data['refresh_token'] );
+		$this->assertNotSame( $refresh_token, $data['refresh_token'] );
+		// Rotated: the old one is gone from both stores, the new one is a post.
+		$this->assertSame( array(), $legacy->get_all() );
+		$this->assertFalse( $this->get_refresh_token( $refresh_token ) );
+		$this->assertNotFalse( $this->get_refresh_token( $data['refresh_token'] ) );
+		$this->assertEquals( 400, $this->create_form( 'POST', $params )->get_status() );
+	}
+
 	// Sets a Refresh Token Then Redeems it Using the Grant Type.
 		public function test_refresh_token_grant_type() {
 		$refresh_token = $this->set_refresh_token();
