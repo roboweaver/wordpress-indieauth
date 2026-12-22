@@ -43,6 +43,13 @@ class Tokens {
 	);
 
 	/**
+	 * The status of a token that is being moved from user meta. Nothing accepts a token in this status,
+	 * so a token that was revoked meanwhile cannot authorize before the move has checked it once more.
+	 *
+	 * @var string
+	 */
+	const STAGING = 'indieauth_moving';
+	/**
 	 * Kind of token, `access` or `refresh`.
 	 *
 	 * @var string
@@ -66,7 +73,7 @@ class Tokens {
 	/**
 	 * Tokens from user meta that are moved to a post when the request is done.
 	 *
-	 * @var array[] Token data, by type and key.
+	 * @var array[] The token data and the ID of the site that accepted it, by type and key.
 	 */
 	private static $pending = array();
 
@@ -126,6 +133,7 @@ class Tokens {
 		foreach ( self::TYPES as $type ) {
 			\register_post_status( 'indieauth_' . $type, array( 'internal' => true ) );
 		}
+		\register_post_status( self::STAGING, array( 'internal' => true ) );
 
 		\add_action( 'delete_user', array( self::class, 'delete_user_tokens' ) );
 		\add_action( 'remove_user_from_blog', array( self::class, 'delete_user_tokens' ) );
@@ -183,10 +191,11 @@ class Tokens {
 	/**
 	 * Finds the post of a token.
 	 *
-	 * @param string $name Hash of the token.
+	 * @param string      $name   Hash of the token.
+	 * @param string|null $status Post status, the one of this kind of token by default.
 	 * @return \WP_Post|null The post, or null if there is none.
 	 */
-	private function find( $name ) {
+	private function find( $name, $status = null ) {
 		// Anything that is not a hash, like a token that was not hashed yet, cannot be a post name.
 		if ( ! $this->is_ready() || ! is_string( $name ) || ! preg_match( '/^[0-9a-f]{64}$/', $name ) ) {
 			return null;
@@ -201,7 +210,7 @@ class Tokens {
 			$wpdb->prepare(
 				"SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_status = %s AND post_name = %s LIMIT 1",
 				self::POST_TYPE,
-				$this->status,
+				$status ? $status : $this->status,
 				$name
 			)
 		);
@@ -315,19 +324,20 @@ class Tokens {
 	/**
 	 * Creates the post of a token.
 	 *
-	 * @param string $name    Hash of the token.
-	 * @param int    $user_id The user the token belongs to.
-	 * @param array  $info    Token data.
+	 * @param string      $name    Hash of the token.
+	 * @param int         $user_id The user the token belongs to.
+	 * @param array       $info    Token data.
+	 * @param string|null $status Post status, the one of this kind of token by default.
 	 * @return bool Whether the post was created.
 	 */
-	private function insert( $name, $user_id, $info ) {
+	private function insert( $name, $user_id, $info, $status = null ) {
 		// `issued_at` is the name tokens used before 4.1.0.
 		$issued = isset( $info['iat'] ) ? $info['iat'] : ( isset( $info['issued_at'] ) ? $info['issued_at'] : null );
 
 		$post_id = \wp_insert_post(
 			array(
 				'post_type'     => self::POST_TYPE,
-				'post_status'   => $this->status,
+				'post_status'   => $status ? $status : $this->status,
 				'post_author'   => $user_id,
 				'post_name'     => $name,
 				'post_date_gmt' => gmdate( 'Y-m-d H:i:s', is_numeric( $issued ) ? (int) $issued : time() ),
@@ -412,14 +422,22 @@ class Tokens {
 		// time, or another request is moving the token right now.
 		$legacy = new Token_User( self::LEGACY_PREFIXES[ $this->type ], (int) $info['user'] );
 		if ( ! $this->find( $name ) ) {
-			if ( $this->insert( $name, (int) $info['user'], $info ) ) {
-				// A revoke that came in after $info was read found no post and only
-				// cleared user meta. Revoking wins: remove the post just made.
-				if ( ! $this->legacy_exists( (int) $info['user'], $legacy_key ) ) {
-					$post = $this->find( $name );
-					if ( $post ) {
-						\wp_delete_post( $post->ID, true );
-					}
+			// Left behind by a move that did not finish.
+			$stale = $this->find( $name, self::STAGING );
+			if ( $stale ) {
+				\wp_delete_post( $stale->ID, true );
+			}
+			// The post is made where nothing accepts it. A revoke that came in after $info was read
+			// found no post and only cleared user meta, so revoking wins: check again before the
+			// post is published. A revoke after that finds the post and removes it, and so does one
+			// in between, which the publishing notices because the post is gone.
+			if ( $this->insert( $name, (int) $info['user'], $info, self::STAGING ) ) {
+				$staged = $this->find( $name, self::STAGING );
+				if ( $staged && ! $this->legacy_exists( (int) $info['user'], $legacy_key ) ) {
+					\wp_delete_post( $staged->ID, true );
+					return false;
+				}
+				if ( ! $staged || ! $this->publish( $staged ) ) {
 					return false;
 				}
 			} elseif ( ! $this->find( $name ) ) {
@@ -432,6 +450,28 @@ class Tokens {
 		return $info;
 	}
 
+	/**
+	 * Makes a token that is being moved usable.
+	 *
+	 * Only if the post is still there: a revoke deletes it, and then there is nothing to publish.
+	 *
+	 * @param \WP_Post $post The post, in the status of a move.
+	 * @return bool Whether the token can be used now.
+	 */
+	private function publish( $post ) {
+		global $wpdb;
+		$changed = $wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->posts,
+			array( 'post_status' => $this->status ),
+			array(
+				'ID'          => $post->ID,
+				'post_type'   => self::POST_TYPE,
+				'post_status' => self::STAGING,
+			)
+		);
+		\clean_post_cache( $post->ID );
+		return (bool) $changed;
+	}
 	/**
 	 * Checks if a token is still in user meta, bypassing the object cache.
 	 *
@@ -487,13 +527,16 @@ class Tokens {
 		if ( isset( self::$pending[ $id ] ) ) {
 			return;
 		}
-		self::$pending[ $id ] = $info;
 		// A token that does not say where it was issued is moved by the site that accepted it.
-		$blog_id = \get_current_blog_id();
+		$blog_id              = \get_current_blog_id();
+		self::$pending[ $id ] = array(
+			'info' => $info,
+			'blog' => $blog_id,
+		);
 		\add_action(
 			'shutdown',
 			function () use ( $legacy_key, $id, $blog_id ) {
-				$info = isset( self::$pending[ $id ] ) ? self::$pending[ $id ] : null;
+				$info = isset( self::$pending[ $id ] ) ? self::$pending[ $id ]['info'] : null;
 				unset( self::$pending[ $id ] );
 				if ( ! $info ) {
 					return;
@@ -559,6 +602,12 @@ class Tokens {
 			if ( ! $this->belongs_here( $info, true ) ) {
 				return false;
 			}
+			// A token that does not say where it was issued belongs to the site that accepted it first, and
+			// stays in user meta, for all sites, until the move. Until then no other site accepts it.
+			$id = $this->type . ':' . $legacy_key;
+			if ( \is_multisite() && empty( $info['issued_by'] ) && isset( self::$pending[ $id ] ) && \get_current_blog_id() !== self::$pending[ $id ]['blog'] ) {
+				return false;
+			}
 			$this->import_on_shutdown( $legacy_key, array( 'user' => (int) $info['user'] ) + $info );
 			$info['user'] = (int) $info['user'];
 			return $info;
@@ -605,6 +654,31 @@ class Tokens {
 	}
 
 	/**
+	 * Stores when and from where a token of the current user was used.
+	 *
+	 * Reads the token again and changes these two fields only, so a token that was renewed or
+	 * edited since it was verified keeps its changes.
+	 *
+	 * @param string $key      Token.
+	 * @param int    $accessed Time of use.
+	 * @param string $ip       IP address the token was used from.
+	 * @return bool Whether the token was updated.
+	 */
+	public function touch( $key, $accessed, $ip ) {
+		$post = $this->user_id ? $this->find( $this->hash( $key ) ) : null;
+		if ( ! $post || (int) $post->post_author !== (int) $this->user_id ) {
+			return false;
+		}
+		$info = $this->read( $post );
+		if ( ! $info ) {
+			return false;
+		}
+		$info['last_accessed'] = $accessed;
+		$info['last_ip']       = $ip;
+		$this->write( $post->ID, $info );
+		return true;
+	}
+	/**
 	 * Destroys a token.
 	 *
 	 * @param string $key Token, hashed or not.
@@ -625,13 +699,15 @@ class Tokens {
 		if ( $legacy ) {
 			$gone = (bool) $legacy->destroy( $this->legacy_key( $name ) );
 		}
-		// Look again, a move may have made the post in the meantime.
-		$post = $this->find( $name );
-		if ( $post ) {
-			$gone = (bool) \wp_delete_post( $post->ID, true ) || $gone;
+		// Look again, a move may have made the post in the meantime, and may not have published it yet.
+		foreach ( array( $this->status, self::STAGING ) as $status ) {
+			$post = $this->find( $name, $status );
+			if ( $post ) {
+				$gone = (bool) \wp_delete_post( $post->ID, true ) || $gone;
+			}
 		}
 		// Only report success if the token is gone from both stores.
-		if ( $this->find( $name ) || ( $legacy && $user && $this->legacy_exists( $user, $this->legacy_key( $name ) ) ) ) {
+		if ( $this->find( $name ) || $this->find( $name, self::STAGING ) || ( $legacy && $user && $this->legacy_exists( $user, $this->legacy_key( $name ) ) ) ) {
 			return false;
 		}
 		return $gone;

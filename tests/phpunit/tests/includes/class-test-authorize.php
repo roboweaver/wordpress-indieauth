@@ -639,6 +639,79 @@ class Test_Authorize extends WP_UnitTestCase {
 		$this->assertSame( array(), $tokens->get_all() );
 		$this->assertSame( array(), ( new Token_User( '_indieauth_token_', self::$author_id ) )->get_all() );
 	}
+	// A revoke that lands after the move made the post must not let the post authorize, not even for the moment before the move has checked again.
+	public function test_moved_token_does_not_authorize_before_the_move_has_checked_for_a_revoke() {
+		$token  = $this->set_legacy_token();
+		$tokens = new Tokens( 'access' );
+		// Queues the move.
+		$this->assertIsArray( $tokens->get( $token, true, true ) );
+		$authorized = null;
+		$check      = function ( $meta_id, $post_id, $key ) use ( &$check, &$authorized, $token, $tokens ) {
+			if ( '_indieauth_token' !== $key || Tokens::POST_TYPE !== get_post_type( $post_id ) ) {
+				return;
+			}
+			remove_action( 'added_post_meta', $check, 10 );
+			// The revoke of another request, and a request that verifies the token right now.
+			$this->revoke_legacy_token_elsewhere( $token );
+			$authorized = $tokens->get( $token, true, true );
+		};
+		add_action( 'added_post_meta', $check, 10, 3 );
+		$this->run_shutdown();
+		$this->assertFalse( $authorized );
+		wp_cache_flush();
+		$this->assertFalse( $tokens->get( $token ) );
+		$this->assertSame( array(), ( new Tokens( 'access', self::$author_id ) )->get_all() );
+	}
+	// A revoke between the second check and the publishing deletes the post, and there is nothing left to publish.
+	public function test_token_revoked_while_it_is_moved_is_not_published() {
+		$token = $this->set_legacy_token();
+		$this->assertIsArray( ( new Tokens( 'access' ) )->get( $token, true, true ) );
+		$tokens = new Tokens( 'access', self::$author_id );
+		$revoke = function ( $query ) use ( &$revoke, $tokens, $token ) {
+			if ( false !== strpos( $query, 'UPDATE `' . $GLOBALS['wpdb']->posts . '` SET `post_status` = \'indieauth_access\'' ) ) {
+				remove_filter( 'query', $revoke );
+				$this->assertTrue( $tokens->destroy( $token ) );
+			}
+			return $query;
+		};
+		add_filter( 'query', $revoke );
+		$this->run_shutdown();
+		wp_cache_flush();
+		$this->assertFalse( $tokens->get( $token ) );
+		$this->assertSame( array(), $tokens->get_all() );
+		$this->assertSame( array(), ( new Token_User( '_indieauth_token_', self::$author_id ) )->get_all() );
+	}
+	// A token renewed after it was verified keeps its new expiry when the activity is stored at shutdown.
+	public function test_activity_stored_at_shutdown_keeps_a_renewal() {
+		$token  = self::set_token();
+		$tokens = new Tokens( 'access', self::$author_id );
+		$authorize = new Indieauth_Authorize();
+		$this->assertIsArray( $authorize->verify_access_token( $token ) );
+		$renewed = $tokens->get( $token );
+		$renewed['exp'] = time() + 10 * DAY_IN_SECONDS;
+		$this->assertTrue( $tokens->update( $token, $renewed ) );
+		$this->run_shutdown();
+		$stored = $tokens->get( $token );
+		$this->assertSame( $renewed['exp'], $stored['exp'] );
+		$this->assertEqualsWithDelta( time(), $stored['last_accessed'], 5 );
+	}
+	// A token that does not say where it was issued is accepted by one site of a network until it is moved, not by two.
+	public function test_network_legacy_token_without_issuer_is_not_accepted_by_a_second_site() {
+		if ( ! is_multisite() ) {
+			$this->markTestSkipped( 'Needs a network.' );
+		}
+		$legacy = new Token_User( '_indieauth_token_', self::$author_id );
+		$info   = static::$test_token;
+		unset( $info['issued_by'] );
+		$token = $legacy->set( $info, 300 );
+		$this->assertIsArray( ( new Tokens( 'access' ) )->get( $token, true, true ) );
+		$other = self::factory()->blog->create();
+		add_user_to_blog( $other, self::$author_id, 'author' );
+		switch_to_blog( $other );
+		$this->assertFalse( ( new Tokens( 'access' ) )->get( $token, true, true ) );
+		restore_current_blog();
+		$this->assertIsArray( ( new Tokens( 'access' ) )->get( $token, true, true ) );
+	}
 	// On a network the user meta is shared: a token another site issued is not accepted here, and not moved.
 	public function test_network_legacy_token_of_another_site_is_rejected() {
 		if ( ! is_multisite() ) {
