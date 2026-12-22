@@ -64,6 +64,13 @@ class Tokens {
 	private $user_id;
 
 	/**
+	 * Tokens from user meta that are moved to a post when the request is done.
+	 *
+	 * @var array[] Token data, by type and key.
+	 */
+	private static $pending = array();
+
+	/**
 	 * Constructor.
 	 *
 	 * @param string   $type    Kind of token, `access` or `refresh`.
@@ -408,7 +415,7 @@ class Tokens {
 			if ( $this->insert( $name, (int) $info['user'], $info ) ) {
 				// A revoke that came in after $info was read found no post and only
 				// cleared user meta. Revoking wins: remove the post just made.
-				if ( ! $legacy->get( $legacy_key, false ) ) {
+				if ( ! $this->legacy_exists( (int) $info['user'], $legacy_key ) ) {
 					$post = $this->find( $name );
 					if ( $post ) {
 						\wp_delete_post( $post->ID, true );
@@ -426,34 +433,73 @@ class Tokens {
 	}
 
 	/**
+	 * Checks if a token is still in user meta, bypassing the object cache.
+	 *
+	 * A revoke in another request does not reach the cache of this one, and a cached
+	 * answer would let a revoked token be moved to a post again. So this asks the database.
+	 *
+	 * @param int    $user_id    The user the token belongs to.
+	 * @param string $legacy_key The hash the token is stored under in user meta, base64.
+	 * @return bool Whether the token is in user meta.
+	 */
+	private function legacy_exists( $user_id, $legacy_key ) {
+		global $wpdb;
+		$found = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->prepare(
+				"SELECT umeta_id FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = %s LIMIT 1",
+				(int) $user_id,
+				self::LEGACY_PREFIXES[ $this->type ] . $legacy_key
+			)
+		);
+		if ( ! $found ) {
+			// Let the rest of this request see the revoke as well.
+			\wp_cache_delete( (int) $user_id, 'user_meta' );
+			return false;
+		}
+		return true;
+	}
+	/**
+	 * Gives the key a token has in user meta, from the key or hash it is known by.
+	 *
+	 * @param string $key Token, or its hash as base64 or hex.
+	 * @return string The hash as base64 if the key is a hash, otherwise the key.
+	 */
+	private function legacy_key( $key ) {
+		$name = $this->name( $key );
+		if ( is_string( $name ) && preg_match( '/^[0-9a-f]{64}$/', $name ) ) {
+			return base64_encode( (string) hex2bin( $name ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+		}
+		return $key;
+	}
+	/**
 	 * Moves a token from user meta to a post once the request is done.
 	 *
 	 * The current user is settled by then, so creating the post cannot start the
-	 * determination of the current user over. The token is read again first, so a
-	 * token that was revoked in the meantime is not brought back.
+	 * determination of the current user over. Whether the token is still in user meta
+	 * is checked again first, in the database, so a token that was revoked in the
+	 * meantime is not brought back.
 	 *
 	 * @param string $legacy_key The hash the token is stored under in user meta, base64.
+	 * @param array  $info       Token data, with the user it belongs to.
 	 */
-	private function import_on_shutdown( $legacy_key ) {
-		static $pending = array();
-		$id             = $this->type . ':' . $legacy_key;
-		if ( isset( $pending[ $id ] ) ) {
+	private function import_on_shutdown( $legacy_key, $info ) {
+		$id = $this->type . ':' . $legacy_key;
+		if ( isset( self::$pending[ $id ] ) ) {
 			return;
 		}
-		$pending[ $id ] = true;
+		self::$pending[ $id ] = $info;
 		\add_action(
 			'shutdown',
-			function () use ( $legacy_key, $id, &$pending ) {
-				unset( $pending[ $id ] );
-				$legacy = $this->legacy();
-				$info   = $legacy ? $legacy->get( $legacy_key, false ) : false;
-				if ( $info ) {
+			function () use ( $legacy_key, $id ) {
+				// Data that was stored with the token during the request, like when it was last used, is kept.
+				$info = isset( self::$pending[ $id ] ) ? self::$pending[ $id ] : null;
+				unset( self::$pending[ $id ] );
+				if ( $info && $this->legacy_exists( (int) $info['user'], $legacy_key ) ) {
 					$this->import( $legacy_key, $info, true );
 				}
 			}
 		);
 	}
-
 	/**
 	 * Moves all tokens that are still in user meta to posts.
 	 *
@@ -474,12 +520,13 @@ class Tokens {
 	 *
 	 * @param string $key  Token.
 	 * @param bool   $hash If the token still has to be hashed.
-	 * @param bool   $move Whether a token from user meta is moved to a post right away. Pass false while the
-	 *                     current user is being determined: creating a post asks for the current user, which
-	 *                     starts that over. The token is then only read, and moved on shutdown.
+	 * @param bool   $read_only Whether to leave the database alone. Pass true while the current user is being
+	 *                          determined: creating or deleting a post can ask for the current user, which
+	 *                          starts that over. A token from user meta is then only read, and moved on
+	 *                          shutdown, and an expired token is left for the cleanup to delete.
 	 * @return array|false Token data, or false if there is no such token.
 	 */
-	public function get( $key, $hash = true, $move = true ) {
+	public function get( $key, $hash = true, $read_only = false ) {
 		$post = $this->find( $hash ? $this->hash( $key ) : $this->name( $key ) );
 		if ( ! $post ) {
 			// A token from before tokens became posts is moved over when it is used.
@@ -491,13 +538,13 @@ class Tokens {
 				return false;
 			}
 			$legacy_key = $hash ? base64_encode( indieauth_hash( $key ) ) : $key; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
-			if ( $move ) {
+			if ( ! $read_only ) {
 				return $this->import( $legacy_key, $info, true );
 			}
 			if ( empty( $info['user'] ) || ! $this->belongs_here( $info, true ) ) {
 				return false;
 			}
-			$this->import_on_shutdown( $legacy_key );
+			$this->import_on_shutdown( $legacy_key, array( 'user' => (int) $info['user'] ) + $info );
 			$info['user'] = (int) $info['user'];
 			return $info;
 		}
@@ -507,7 +554,9 @@ class Tokens {
 			return false;
 		}
 		if ( $this->has_expired( $info ) ) {
-			\wp_delete_post( $post->ID, true );
+			if ( ! $read_only ) {
+				\wp_delete_post( $post->ID, true );
+			}
 			return false;
 		}
 
@@ -527,8 +576,18 @@ class Tokens {
 			return false;
 		}
 
-		$post = $this->find( $hash ? $this->name( $key ) : $this->hash( $key ) );
-		if ( ! $post || (int) $post->post_author !== (int) $this->user_id ) {
+		$name = $hash ? $this->name( $key ) : $this->hash( $key );
+		$post = $this->find( $name );
+		if ( ! $post ) {
+			// A token that is waiting to be moved from user meta takes the data along.
+			$id = $this->type . ':' . $this->legacy_key( $name );
+			if ( isset( self::$pending[ $id ] ) && (int) self::$pending[ $id ]['user'] === (int) $this->user_id ) {
+				self::$pending[ $id ] = array( 'user' => (int) $this->user_id ) + $info;
+				return true;
+			}
+			return false;
+		}
+		if ( (int) $post->post_author !== (int) $this->user_id ) {
 			return false;
 		}
 
@@ -551,16 +610,17 @@ class Tokens {
 		if ( $post ) {
 			$deleted = (bool) \wp_delete_post( $post->ID, true );
 			// A copy left in user meta would bring the token back.
+			// The key may be the token, or its hash as base64 or hex. The post name tells the key in user meta.
 			$legacy = $this->legacy();
 			if ( $legacy ) {
-				$legacy->destroy( $key );
+				$legacy->destroy( $this->legacy_key( $post->post_name ) );
 			}
 			return $deleted;
 		}
 
 		// It may still be in user meta.
 		$legacy = $this->legacy();
-		return $legacy ? (bool) $legacy->destroy( $key ) : false;
+		return $legacy ? (bool) $legacy->destroy( $this->legacy_key( $key ) ) : false;
 	}
 
 	/**

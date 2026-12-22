@@ -449,8 +449,27 @@ class Test_Authorize extends WP_UnitTestCase {
 		$this->assertSame( array(), $tokens->get_all() );
 	}
 
-	// A revoke that lands after the shutdown move has read user meta, but before the post is inserted, must win.
-	public function test_legacy_token_revoked_during_the_move_stays_revoked() {
+	/**
+	 * Removes a legacy token the way a revoke in another request does: the user meta row is
+	 * gone from the database, and the object cache of this request still has it.
+	 *
+	 * @param string $token  The token.
+	 * @param string $prefix User meta prefix.
+	 */
+	private function revoke_legacy_token_elsewhere( $token, $prefix = '_indieauth_token_' ) {
+		global $wpdb;
+		$deleted = $wpdb->delete(
+			$wpdb->usermeta,
+			array(
+				'user_id'  => self::$author_id,
+				'meta_key' => $prefix . base64_encode( hash( 'sha256', $token, true ) ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+			)
+		);
+		$this->assertSame( 1, $deleted );
+	}
+	// Another request revokes the token while this one is running. The shutdown move must not bring it back, although
+	// the user meta cache of this request still has it.
+	public function test_legacy_token_revoked_by_another_request_is_not_moved_on_shutdown() {
 		$this->register_test_routes();
 		$token = $this->set_legacy_token();
 		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
@@ -458,22 +477,40 @@ class Test_Authorize extends WP_UnitTestCase {
 		$authorize->load();
 		$this->start_request_without_current_user();
 		$this->assertSame( self::$author_id, wp_get_current_user()->ID );
-
+		$this->revoke_legacy_token_elsewhere( $token );
+		$this->run_shutdown();
+		$tokens = new Tokens( 'access', self::$author_id );
+		$this->assertSame( array(), $tokens->get_all() );
+		$this->assertFalse( $tokens->get( $token ) );
+		wp_cache_flush();
+		$this->assertFalse( $tokens->get( $token ) );
+		$this->start_request_without_current_user();
+		$response = rest_do_request( new WP_REST_Request( 'GET', '/indieauth-test/1.0/protected' ) );
+		$this->assertEquals( 401, $response->get_status() );
+	}
+	// Another request revokes the token after the shutdown move has read user meta, but before the post is inserted. Revoking wins.
+	public function test_legacy_token_revoked_by_another_request_during_the_move_stays_revoked() {
+		$this->register_test_routes();
+		$token = $this->set_legacy_token();
+		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+		$authorize = new Indieauth_Authorize();
+		$authorize->load();
+		$this->start_request_without_current_user();
+		$this->assertSame( self::$author_id, wp_get_current_user()->ID );
 		$tokens  = new Tokens( 'access', self::$author_id );
 		$revoked = false;
-		$revoke  = function ( $data ) use ( &$revoke, &$revoked, $tokens, $token ) {
+		$revoke  = function ( $data ) use ( &$revoke, &$revoked, $token ) {
 			if ( Tokens::POST_TYPE === $data['post_type'] && ! $revoked ) {
 				$revoked = true;
 				remove_filter( 'wp_insert_post_data', $revoke );
-				// What a revoke in another request does: no post yet, so only user meta is cleared.
-				$tokens->revoke( $token );
+				$this->revoke_legacy_token_elsewhere( $token );
 			}
 			return $data;
 		};
 		add_filter( 'wp_insert_post_data', $revoke );
 		$this->run_shutdown();
 		$this->assertTrue( $revoked );
-
+		wp_cache_flush();
 		$this->assertSame( array(), ( new Token_User( '_indieauth_token_', self::$author_id ) )->get_all() );
 		$this->assertSame( array(), $tokens->get_all() );
 		$this->assertFalse( $tokens->get( $token ) );
@@ -481,7 +518,104 @@ class Test_Authorize extends WP_UnitTestCase {
 		$response = rest_do_request( new WP_REST_Request( 'GET', '/indieauth-test/1.0/protected' ) );
 		$this->assertEquals( 401, $response->get_status() );
 	}
-
+	// An expired token that is a post must not be deleted while the user is determined: a hook on the delete can ask for the user (#388).
+	public function test_expired_token_is_not_deleted_while_determining_the_user() {
+		$this->register_test_routes();
+		$tokens = new Tokens( 'access', self::$author_id );
+		$token  = $tokens->set( static::$test_token, -30 );
+		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+		$authorize = new Indieauth_Authorize();
+		$authorize->load();
+		// What an audit log plugin does.
+		$asked = function () {
+			get_current_user_id();
+		};
+		add_action( 'before_delete_post', $asked );
+		add_action( 'pre_delete_post', $asked );
+		$this->start_request_without_current_user();
+		$response = rest_do_request( new WP_REST_Request( 'GET', '/indieauth-test/1.0/protected' ) );
+		$this->assertEquals( 401, $response->get_status() );
+		$this->run_shutdown();
+		$ids = array( 'post_type' => Tokens::POST_TYPE, 'post_status' => 'indieauth_access', 'author' => self::$author_id, 'fields' => 'ids' );
+		$this->assertCount( 1, get_posts( $ids ) );
+		// The cleanup that runs twice a day deletes it.
+		IndieAuth\IndieAuth::expires();
+		$this->assertCount( 0, get_posts( $ids ) );
+	}
+	// The first use of a token from user meta stores when and from where it was used, with the moved token.
+	public function test_legacy_token_keeps_last_accessed_and_ip_when_moved() {
+		$token = $this->set_legacy_token();
+		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+		$_SERVER['REMOTE_ADDR']        = '203.0.113.9';
+		$authorize = new Indieauth_Authorize();
+		$authorize->load();
+		$this->start_request_without_current_user();
+		$this->assertSame( self::$author_id, wp_get_current_user()->ID );
+		$this->run_shutdown();
+		$moved = ( new Tokens( 'access', self::$author_id ) )->get( $token );
+		$this->assertIsArray( $moved );
+		$this->assertEqualsWithDelta( time(), $moved['last_accessed'], 5 );
+		$this->assertSame( '203.0.113.9', $moved['last_ip'] );
+		$this->assertSame( 'create update media', $moved['scope'] );
+	}
+	// A copy that is left in user meta next to the post must go with the token, whatever key the revoke is given.
+	public function test_destroy_removes_the_user_meta_copy_for_every_kind_of_key() {
+		$legacy = new Token_User( '_indieauth_token_', self::$author_id );
+		$tokens = new Tokens( 'access', self::$author_id );
+		$keys   = array(
+			'raw token'    => function ( $token ) {
+				return $token;
+			},
+			'base64 hash'  => function ( $token ) {
+				return base64_encode( hash( 'sha256', $token, true ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+			},
+			'hex hash'     => function ( $token ) {
+				return hash( 'sha256', $token ); // The name of the post, as the token list sends it.
+			},
+		);
+		foreach ( $keys as $kind => $key ) {
+			$token = $tokens->set( static::$test_token );
+			add_user_meta( self::$author_id, '_indieauth_token_' . base64_encode( hash( 'sha256', $token, true ) ), static::$test_token + array( 'user' => self::$author_id ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+			$this->assertCount( 1, $legacy->get_all(), $kind );
+			$this->assertTrue( $tokens->destroy( $key( $token ) ), $kind );
+			$this->assertSame( array(), $legacy->get_all(), $kind );
+			$this->assertFalse( $tokens->get( $token ), $kind );
+		}
+	}
+	// On a network the user meta is shared: a token another site issued is not accepted here, and not moved.
+	public function test_network_legacy_token_of_another_site_is_rejected() {
+		if ( ! is_multisite() ) {
+			$this->markTestSkipped( 'Needs a network.' );
+		}
+		$this->register_test_routes();
+		$legacy = new Token_User( '_indieauth_token_', self::$author_id );
+		$token  = $legacy->set( array( 'issued_by' => 'https://other.example.org/wp-json/indieauth/1.0/token' ) + static::$test_token, 300 );
+		$this->assertFalse( ( new Tokens( 'access' ) )->get( $token, true, true ) );
+		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+		$authorize = new Indieauth_Authorize();
+		$authorize->load();
+		$this->start_request_without_current_user();
+		$response = rest_do_request( new WP_REST_Request( 'GET', '/indieauth-test/1.0/protected' ) );
+		$this->assertEquals( 401, $response->get_status() );
+		$this->run_shutdown();
+		$this->assertCount( 1, $legacy->get_all() );
+		$this->assertSame( array(), ( new Tokens( 'access', self::$author_id ) )->get_all() );
+	}
+	// On a network a token this site issued is accepted, and moved when the request is done.
+	public function test_network_legacy_token_of_this_site_is_accepted_and_moved() {
+		if ( ! is_multisite() ) {
+			$this->markTestSkipped( 'Needs a network.' );
+		}
+		$token = $this->set_legacy_token();
+		$info  = ( new Tokens( 'access' ) )->get( $token, true, true );
+		$this->assertIsArray( $info );
+		$this->assertSame( self::$author_id, $info['user'] );
+		$legacy = new Token_User( '_indieauth_token_', self::$author_id );
+		$this->assertCount( 1, $legacy->get_all() );
+		$this->run_shutdown();
+		$this->assertSame( array(), $legacy->get_all() );
+		$this->assertCount( 1, ( new Tokens( 'access', self::$author_id ) )->get_all() );
+	}
 	public function test_expired_legacy_token_is_unauthorized() {
 		$this->register_test_routes();
 		$token = $this->set_legacy_token( '_indieauth_token_', -30 );
