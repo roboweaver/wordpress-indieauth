@@ -449,6 +449,39 @@ class Test_Authorize extends WP_UnitTestCase {
 		$this->assertSame( array(), $tokens->get_all() );
 	}
 
+	// A revoke that lands after the shutdown move has read user meta, but before the post is inserted, must win.
+	public function test_legacy_token_revoked_during_the_move_stays_revoked() {
+		$this->register_test_routes();
+		$token = $this->set_legacy_token();
+		$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+		$authorize = new Indieauth_Authorize();
+		$authorize->load();
+		$this->start_request_without_current_user();
+		$this->assertSame( self::$author_id, wp_get_current_user()->ID );
+
+		$tokens  = new Tokens( 'access', self::$author_id );
+		$revoked = false;
+		$revoke  = function ( $data ) use ( &$revoke, &$revoked, $tokens, $token ) {
+			if ( Tokens::POST_TYPE === $data['post_type'] && ! $revoked ) {
+				$revoked = true;
+				remove_filter( 'wp_insert_post_data', $revoke );
+				// What a revoke in another request does: no post yet, so only user meta is cleared.
+				$tokens->revoke( $token );
+			}
+			return $data;
+		};
+		add_filter( 'wp_insert_post_data', $revoke );
+		$this->run_shutdown();
+		$this->assertTrue( $revoked );
+
+		$this->assertSame( array(), ( new Token_User( '_indieauth_token_', self::$author_id ) )->get_all() );
+		$this->assertSame( array(), $tokens->get_all() );
+		$this->assertFalse( $tokens->get( $token ) );
+		$this->start_request_without_current_user();
+		$response = rest_do_request( new WP_REST_Request( 'GET', '/indieauth-test/1.0/protected' ) );
+		$this->assertEquals( 401, $response->get_status() );
+	}
+
 	public function test_expired_legacy_token_is_unauthorized() {
 		$this->register_test_routes();
 		$token = $this->set_legacy_token( '_indieauth_token_', -30 );
