@@ -403,11 +403,22 @@ class Tokens {
 		}
 		// The post can exist already: the user meta could not be removed last
 		// time, or another request is moving the token right now.
-		if ( ! $this->find( $name ) && ! $this->insert( $name, (int) $info['user'], $info ) && ! $this->find( $name ) ) {
-			return false;
-		}
-
 		$legacy = new Token_User( self::LEGACY_PREFIXES[ $this->type ], (int) $info['user'] );
+		if ( ! $this->find( $name ) ) {
+			if ( $this->insert( $name, (int) $info['user'], $info ) ) {
+				// A revoke that came in after $info was read found no post and only
+				// cleared user meta. Revoking wins: remove the post just made.
+				if ( ! $legacy->get( $legacy_key, false ) ) {
+					$post = $this->find( $name );
+					if ( $post ) {
+						\wp_delete_post( $post->ID, true );
+					}
+					return false;
+				}
+			} elseif ( ! $this->find( $name ) ) {
+				return false;
+			}
+		}
 		$legacy->destroy( $legacy_key );
 
 		$info['user'] = (int) $info['user'];
