@@ -384,8 +384,21 @@ class Authorize {
 		$return['last_accessed'] = time();
 		$return['last_ip']       = isset( $_SERVER['REMOTE_ADDR'] ) ? \sanitize_text_field( \wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
 		if ( $stale ) {
-			$tokens->set_user( $return['user'] );
-			$tokens->update( $token, $return );
+			// Not now: a write to the token asks for the current user, which is being determined.
+			$blog_id = \get_current_blog_id();
+			$store   = function () use ( &$store, $tokens, $token, $return, $blog_id ) {
+				\remove_action( 'shutdown', $store );
+				$switched = \is_multisite() && \get_current_blog_id() !== $blog_id;
+				if ( $switched ) {
+					\switch_to_blog( $blog_id );
+				}
+				$tokens->set_user( $return['user'] );
+				$tokens->update( $token, $return );
+				if ( $switched ) {
+					\restore_current_blog();
+				}
+			};
+			\add_action( 'shutdown', $store );
 		}
 		if ( array_key_exists( 'exp', $return ) ) {
 			$return['expires_in'] = $return['exp'] - time();

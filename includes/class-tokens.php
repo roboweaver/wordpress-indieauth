@@ -488,14 +488,25 @@ class Tokens {
 			return;
 		}
 		self::$pending[ $id ] = $info;
+		// A token that does not say where it was issued is moved by the site that accepted it.
+		$blog_id = \get_current_blog_id();
 		\add_action(
 			'shutdown',
-			function () use ( $legacy_key, $id ) {
-				// Data that was stored with the token during the request, like when it was last used, is kept.
+			function () use ( $legacy_key, $id, $blog_id ) {
 				$info = isset( self::$pending[ $id ] ) ? self::$pending[ $id ] : null;
 				unset( self::$pending[ $id ] );
-				if ( $info && $this->legacy_exists( (int) $info['user'], $legacy_key ) ) {
+				if ( ! $info ) {
+					return;
+				}
+				$switched = \is_multisite() && \get_current_blog_id() !== $blog_id;
+				if ( $switched ) {
+					\switch_to_blog( $blog_id );
+				}
+				if ( $this->legacy_exists( (int) $info['user'], $legacy_key ) ) {
 					$this->import( $legacy_key, $info, true );
+				}
+				if ( $switched ) {
+					\restore_current_blog();
 				}
 			}
 		);
@@ -538,10 +549,14 @@ class Tokens {
 				return false;
 			}
 			$legacy_key = $hash ? base64_encode( indieauth_hash( $key ) ) : $key; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+			// The copy that was read may come from the cache, and be revoked in another request already.
+			if ( empty( $info['user'] ) || ! $this->legacy_exists( (int) $info['user'], $legacy_key ) ) {
+				return false;
+			}
 			if ( ! $read_only ) {
 				return $this->import( $legacy_key, $info, true );
 			}
-			if ( empty( $info['user'] ) || ! $this->belongs_here( $info, true ) ) {
+			if ( ! $this->belongs_here( $info, true ) ) {
 				return false;
 			}
 			$this->import_on_shutdown( $legacy_key, array( 'user' => (int) $info['user'] ) + $info );
@@ -579,12 +594,6 @@ class Tokens {
 		$name = $hash ? $this->name( $key ) : $this->hash( $key );
 		$post = $this->find( $name );
 		if ( ! $post ) {
-			// A token that is waiting to be moved from user meta takes the data along.
-			$id = $this->type . ':' . $this->legacy_key( $name );
-			if ( isset( self::$pending[ $id ] ) && (int) self::$pending[ $id ]['user'] === (int) $this->user_id ) {
-				self::$pending[ $id ] = array( 'user' => (int) $this->user_id ) + $info;
-				return true;
-			}
 			return false;
 		}
 		if ( (int) $post->post_author !== (int) $this->user_id ) {
@@ -603,26 +612,30 @@ class Tokens {
 	 */
 	public function destroy( $key ) {
 		$post = $this->find( $this->name( $key ) );
-		if ( ! $post ) {
-			$post = $this->find( $this->hash( $key ) );
-		}
-
-		if ( $post ) {
-			$deleted = (bool) \wp_delete_post( $post->ID, true );
-			// A copy left in user meta would bring the token back.
-			// The key may be the token, or its hash as base64 or hex. The post name tells the key in user meta.
-			$legacy = $this->legacy();
-			if ( $legacy ) {
-				$legacy->destroy( $this->legacy_key( $post->post_name ) );
-			}
-			return $deleted;
-		}
-
-		// It may still be in user meta.
+		$post = $post ? $post : $this->find( $this->hash( $key ) );
+		// The post name is the hash of the token, and tells the key in user meta,
+		// whether the key is the token, or its hash as base64 or hex.
+		$name   = $post ? $post->post_name : $this->name( $key );
+		$name   = preg_match( '/^[0-9a-f]{64}$/', (string) $name ) ? $name : $this->hash( $key );
+		$user   = $post ? (int) $post->post_author : (int) $this->user_id;
 		$legacy = $this->legacy();
-		return $legacy ? (bool) $legacy->destroy( $this->legacy_key( $key ) ) : false;
+		$gone   = false;
+		// The copy in user meta goes first. A move that is under way checks it before and
+		// after it creates the post, and removes that post if the copy is gone.
+		if ( $legacy ) {
+			$gone = (bool) $legacy->destroy( $this->legacy_key( $name ) );
+		}
+		// Look again, a move may have made the post in the meantime.
+		$post = $this->find( $name );
+		if ( $post ) {
+			$gone = (bool) \wp_delete_post( $post->ID, true ) || $gone;
+		}
+		// Only report success if the token is gone from both stores.
+		if ( $this->find( $name ) || ( $legacy && $user && $this->legacy_exists( $user, $this->legacy_key( $name ) ) ) ) {
+			return false;
+		}
+		return $gone;
 	}
-
 	/**
 	 * Revokes a token.
 	 *

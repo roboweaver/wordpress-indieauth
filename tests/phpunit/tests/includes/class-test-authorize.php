@@ -95,6 +95,7 @@ class Test_Authorize extends WP_UnitTestCase {
 		$_SERVER['REMOTE_ADDR'] = '203.0.113.1';
 		$authorize              = new Indieauth_Authorize();
 		$authorize->verify_access_token( $token );
+		$this->run_shutdown();
 		$first = $tokens->get( $token );
 
 		$this->assertEqualsWithDelta( time(), $first['last_accessed'], 5 );
@@ -103,11 +104,13 @@ class Test_Authorize extends WP_UnitTestCase {
 		// A second use shortly after is not written.
 		$_SERVER['REMOTE_ADDR'] = '203.0.113.2';
 		$this->assertSame( '203.0.113.2', $authorize->verify_access_token( $token )['last_ip'] );
+		$this->run_shutdown();
 		$this->assertSame( '203.0.113.1', $tokens->get( $token )['last_ip'] );
 
 		// After more than an hour it is.
 		$tokens->update( $token, array( 'last_accessed' => time() - 2 * HOUR_IN_SECONDS ) + $first );
 		$authorize->verify_access_token( $token );
+		$this->run_shutdown();
 		$stored = $tokens->get( $token );
 
 		unset( $_SERVER['REMOTE_ADDR'] );
@@ -582,6 +585,60 @@ class Test_Authorize extends WP_UnitTestCase {
 			$this->assertFalse( $tokens->get( $token ), $kind );
 		}
 	}
+	// A token revoked in another request must not authorize in this one, although this request has its user meta cached.
+	public function test_legacy_token_revoked_by_another_request_does_not_authorize() {
+		$token  = $this->set_legacy_token();
+		$tokens = new Tokens( 'access' );
+		// Fills the caches.
+		$this->assertIsArray( $tokens->get( $token, true, true ) );
+		$this->revoke_legacy_token_elsewhere( $token );
+		$this->assertFalse( $tokens->get( $token, true, true ) );
+		$this->assertFalse( $tokens->get( $token ) );
+	}
+	// A write to a token while the user is determined can ask for the user, so verifying a token writes nothing until shutdown.
+	public function test_verifying_a_token_writes_nothing_until_shutdown() {
+		$token  = self::set_token();
+		$tokens = new Tokens( 'access', self::$author_id );
+		$writes = 0;
+		$count  = function ( $check, $post_id ) use ( &$writes ) {
+			if ( Tokens::POST_TYPE === get_post_type( $post_id ) ) {
+				++$writes;
+			}
+			return $check;
+		};
+		add_filter( 'add_post_metadata', $count, 10, 2 );
+		add_filter( 'update_post_metadata', $count, 10, 2 );
+		add_filter( 'delete_post_metadata', $count, 10, 2 );
+		$authorize = new Indieauth_Authorize();
+		$result    = $authorize->verify_access_token( $token );
+		$this->assertSame( self::$author_id, $result['user'] );
+		$this->assertSame( 0, $writes );
+		$this->run_shutdown();
+		$this->assertGreaterThan( 0, $writes );
+		$this->assertEqualsWithDelta( time(), $tokens->get( $token )['last_accessed'], 5 );
+	}
+	// Revoking a token that is in both stores while a move is under way must not leave the token in either.
+	public function test_revoking_a_token_in_both_stores_during_a_move_removes_both() {
+		$token  = $this->set_legacy_token();
+		$tokens = new Tokens( 'access', self::$author_id );
+		// Queues the move.
+		$this->assertIsArray( ( new Tokens( 'access' ) )->get( $token, true, true ) );
+		// Moves it, and puts the copy back, as when the user meta could not be removed.
+		$this->assertIsArray( $tokens->get( $token ) );
+		add_user_meta( self::$author_id, '_indieauth_token_' . base64_encode( hash( 'sha256', $token, true ) ), static::$test_token + array( 'user' => self::$author_id ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+		// The move runs right after the revoke deleted the post.
+		$move = function () use ( &$move ) {
+			remove_action( 'deleted_post', $move );
+			$this->run_shutdown();
+		};
+		add_action( 'deleted_post', $move );
+		$this->assertTrue( $tokens->revoke( $token ) );
+		$this->run_shutdown();
+		wp_cache_flush();
+		$this->assertFalse( $tokens->get( $token ) );
+		$this->assertSame( array(), $tokens->get_all() );
+		$this->assertSame( array(), ( new Token_User( '_indieauth_token_', self::$author_id ) )->get_all() );
+	}
 	// On a network the user meta is shared: a token another site issued is not accepted here, and not moved.
 	public function test_network_legacy_token_of_another_site_is_rejected() {
 		if ( ! is_multisite() ) {
@@ -613,6 +670,24 @@ class Test_Authorize extends WP_UnitTestCase {
 		$legacy = new Token_User( '_indieauth_token_', self::$author_id );
 		$this->assertCount( 1, $legacy->get_all() );
 		$this->run_shutdown();
+		$this->assertSame( array(), $legacy->get_all() );
+		$this->assertCount( 1, ( new Tokens( 'access', self::$author_id ) )->get_all() );
+	}
+	// A token that does not say where it was issued is moved to the site that accepted it, whichever site is active at shutdown.
+	public function test_network_legacy_token_is_moved_to_the_site_that_accepted_it() {
+		if ( ! is_multisite() ) {
+			$this->markTestSkipped( 'Needs a network.' );
+		}
+		$legacy = new Token_User( '_indieauth_token_', self::$author_id );
+		$info   = static::$test_token;
+		unset( $info['issued_by'] );
+		$token = $legacy->set( $info, 300 );
+		$this->assertIsArray( ( new Tokens( 'access' ) )->get( $token, true, true ) );
+		$other = self::factory()->blog->create();
+		switch_to_blog( $other );
+		$this->run_shutdown();
+		$this->assertCount( 0, ( new Tokens( 'access', self::$author_id ) )->get_all() );
+		restore_current_blog();
 		$this->assertSame( array(), $legacy->get_all() );
 		$this->assertCount( 1, ( new Tokens( 'access', self::$author_id ) )->get_all() );
 	}
