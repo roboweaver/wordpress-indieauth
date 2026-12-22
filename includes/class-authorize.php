@@ -363,7 +363,8 @@ class Authorize {
 	 */
 	public function verify_access_token( $token ) {
 		$tokens = new Tokens( 'access' );
-		$return = $tokens->get( $token );
+		// Read only: creating or deleting a post here would ask for the current user while it is being determined.
+		$return = $tokens->get( $token, true, true );
 		if ( empty( $return ) ) {
 			// Not logged here, the token may belong to another plugin. Logged in rest_request_after_callbacks() if the request fails.
 			return new OAuth_Response(
@@ -383,8 +384,22 @@ class Authorize {
 		$return['last_accessed'] = time();
 		$return['last_ip']       = isset( $_SERVER['REMOTE_ADDR'] ) ? \sanitize_text_field( \wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
 		if ( $stale ) {
-			$tokens->set_user( $return['user'] );
-			$tokens->update( $token, $return );
+			// Not now: a write to the token asks for the current user, which is being determined.
+			$blog_id = \get_current_blog_id();
+			$store   = function () use ( &$store, $tokens, $token, $return, $blog_id ) {
+				\remove_action( 'shutdown', $store, 11 );
+				$switched = \is_multisite() && \get_current_blog_id() !== $blog_id;
+				if ( $switched ) {
+					\switch_to_blog( $blog_id );
+				}
+				$tokens->set_user( $return['user'] );
+				$tokens->touch( $token, $return['last_accessed'], $return['last_ip'] );
+				if ( $switched ) {
+					\restore_current_blog();
+				}
+			};
+			// After the move of a token from user meta, which runs at the default priority.
+			\add_action( 'shutdown', $store, 11 );
 		}
 		if ( array_key_exists( 'exp', $return ) ) {
 			$return['expires_in'] = $return['exp'] - time();
