@@ -145,10 +145,22 @@ class Settings_Fields {
 	 * Render refresh token lifetime field.
 	 */
 	public static function render_refresh_expires_in_field() {
+		/**
+		 * Lets a host plugin lock this field. Return a message to show it disabled.
+		 *
+		 * @param string|false $message Message, or false to leave the field editable.
+		 */
+		$managed = \apply_filters( 'indieauth_refresh_expires_in_managed', false );
+		if ( is_string( $managed ) && '' !== $managed ) {
+			echo '<input id="indieauth_refresh_expires_in" name="indieauth_refresh_expires_in" type="number" value="" disabled="disabled" />';
+			echo '<p class="description">' . \esc_html( $managed ) . '</p>';
+			return;
+		}
 		\printf(
-			'<input id="indieauth_refresh_expires_in" name="indieauth_refresh_expires_in" type="number" min="0" value="%s" />',
+			'<input id="indieauth_refresh_expires_in" name="indieauth_refresh_expires_in" type="number" min="0" max="%d" value="%s" />',
+			(int) INDIEAUTH_REFRESH_MAX_LIFETIME,
 			\esc_attr( \get_option( 'indieauth_refresh_expires_in', 0 ) )
 		);
-		echo '<p class="description">' . \esc_html__( 'Set the Number of Seconds a Refresh Token stays valid. Every refresh issues a new refresh token, so this is the longest time an app can be idle before the user has to sign in again. 0 = access token lifetime + 5 minutes.', 'indieauth' ) . '</p>';
+		echo '<p class="description">' . \esc_html__( 'Set the Number of Seconds a Refresh Token stays valid, at most 90 days (7776000). Every refresh issues a new refresh token, so this is the longest time an app can be idle before the user has to sign in again. 0 = access token lifetime + 5 minutes.', 'indieauth' ) . '</p>';
 	}
 }

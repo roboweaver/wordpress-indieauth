@@ -3,7 +3,7 @@
  * Plugin Name: IndieAuth
  * Plugin URI: https://github.com/indieweb/wordpress-indieauth/
  * Description: IndieAuth is a way to allow users to use their own domain to sign into other websites and services
- * Version: 5.1.0.2-accuweaver
+ * Version: 5.1.0.3-accuweaver
  * Requires at least: 6.2
  * Requires PHP: 7.4
  * Requires CP: 2.1
@@ -22,7 +22,7 @@ if ( \class_exists( __NAMESPACE__ . '\IndieAuth', false ) ) {
 	return;
 }
 
-\define( 'INDIEAUTH_PLUGIN_VERSION', '5.1.0.2-accuweaver' );
+\define( 'INDIEAUTH_PLUGIN_VERSION', '5.1.0.3-accuweaver' );
 \define( 'INDIEAUTH_PLUGIN_DIR', \plugin_dir_path( __FILE__ ) );
 \define( 'INDIEAUTH_PLUGIN_BASENAME', \plugin_basename( __FILE__ ) );
 \define( 'INDIEAUTH_PLUGIN_FILE', INDIEAUTH_PLUGIN_DIR . \basename( __FILE__ ) );

@@ -6,13 +6,17 @@
  */
 
 namespace IndieAuth;
+if ( ! defined( 'INDIEAUTH_REFRESH_MAX_LIFETIME' ) ) {
+	// Longest refresh token lifetime in seconds (90 days).
+	define( 'INDIEAUTH_REFRESH_MAX_LIFETIME', 90 * DAY_IN_SECONDS );
+}
 if ( ! function_exists( 'IndieAuth\indieauth_get_refresh_lifetime' ) ) {
 	/**
 	 * Get the lifetime of a refresh token in seconds.
 	 *
 	 * Uses the `indieauth_refresh_expires_in` option, and the filter of the same name.
 	 * Unset or 0 means the access token lifetime plus 5 minutes. The result is never
-	 * lower than that. A new refresh token is issued on every refresh, so this limits
+	 * lower than that and never higher than 90 days, unless the floor is higher. A new refresh token is issued on every refresh, so this limits
 	 * the time a client can be idle, not the length of a session.
 	 *
 	 * @param int|null $expires_in Lifetime of the access token in seconds.
@@ -29,7 +33,7 @@ if ( ! function_exists( 'IndieAuth\indieauth_get_refresh_lifetime' ) ) {
 		 * @param int $expires_in Lifetime of the access token in seconds.
 		 */
 		$value = (int) \apply_filters( 'indieauth_refresh_expires_in', $value, (int) $expires_in );
-		return max( $floor, $value );
+		return max( $floor, min( $value, (int) INDIEAUTH_REFRESH_MAX_LIFETIME ) );
 	}
 }
 

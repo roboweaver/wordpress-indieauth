@@ -512,6 +512,38 @@ class Test_Token_Controller extends WP_UnitTestCase {
 		$this->assertSame( $refresh['iat'] + $expires_in + 300, $refresh['exp'] );
 	}
 
+	// The lifetime is capped at 90 days, whatever the option or a filter says.
+	public function test_refresh_lifetime_cap() {
+		$max = 90 * DAY_IN_SECONDS;
+		$this->assertSame( 7776000, $max );
+		update_option( 'indieauth_refresh_expires_in', 999999999 );
+		$this->assertSame( $max, \IndieAuth\indieauth_get_refresh_lifetime( 14400 ) );
+		update_option( 'indieauth_refresh_expires_in', $max );
+		$this->assertSame( $max, \IndieAuth\indieauth_get_refresh_lifetime( 14400 ) );
+		update_option( 'indieauth_refresh_expires_in', $max + 1 );
+		$this->assertSame( $max, \IndieAuth\indieauth_get_refresh_lifetime( 14400 ) );
+		update_option( 'indieauth_refresh_expires_in', 60 );
+		$this->assertSame( 14700, \IndieAuth\indieauth_get_refresh_lifetime( 14400 ) );
+		delete_option( 'indieauth_refresh_expires_in' );
+		$filter = static function () {
+			return 1000000000;
+		};
+		add_filter( 'indieauth_refresh_expires_in', $filter );
+		$capped = \IndieAuth\indieauth_get_refresh_lifetime( 14400 );
+		remove_filter( 'indieauth_refresh_expires_in', $filter );
+		$this->assertSame( $max, $capped );
+	}
+	// If the access lifetime plus 5 minutes is above the cap, the floor wins.
+	public function test_refresh_lifetime_floor_beats_cap() {
+		update_option( 'indieauth_refresh_expires_in', 999999999 );
+		$this->assertSame( 8000300, \IndieAuth\indieauth_get_refresh_lifetime( 8000000 ) );
+	}
+	// A huge saved option still yields a refresh token of at most 90 days.
+	public function test_refresh_token_capped_when_option_huge() {
+		update_option( 'indieauth_refresh_expires_in', 999999999 );
+		list( $refresh ) = $this->issued_refresh_token();
+		$this->assertSame( $refresh['iat'] + 90 * DAY_IN_SECONDS, $refresh['exp'] );
+	}
 	// A refresh grant issues a new refresh token with a fresh lifetime (idle limit).
 	public function test_refresh_grant_issues_fresh_lifetime() {
 		update_option( 'indieauth_refresh_expires_in', 30 * DAY_IN_SECONDS );

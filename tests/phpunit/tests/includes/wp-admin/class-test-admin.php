@@ -31,4 +31,39 @@ class Test_Admin extends WP_UnitTestCase {
 
 		$this->assertContains( 'indieauth', wp_list_pluck( $submenu['options-general.php'], 2 ) );
 	}
+	// The refresh lifetime setting is clamped to 90 days when saved.
+	public function test_sanitize_refresh_expires_in() {
+		$this->assertSame( 7776000, Admin::sanitize_refresh_expires_in( '999999999' ) );
+		$this->assertSame( 5, Admin::sanitize_refresh_expires_in( '-5' ) );
+		$this->assertSame( 0, Admin::sanitize_refresh_expires_in( null ) );
+		$this->assertSame( 0, Admin::sanitize_refresh_expires_in( 'abc' ) );
+		$this->assertSame( 2592000, Admin::sanitize_refresh_expires_in( '2592000' ) );
+	}
+	// A host plugin can lock the refresh lifetime field.
+	public function test_refresh_field_managed() {
+		update_option( 'indieauth_refresh_expires_in', 123 );
+		add_filter(
+			'indieauth_refresh_expires_in_managed',
+			static function () {
+				return 'Managed elsewhere.';
+			}
+		);
+		ob_start();
+		\IndieAuth\WP_Admin\Settings_Fields::render_refresh_expires_in_field();
+		$output = ob_get_clean();
+		remove_all_filters( 'indieauth_refresh_expires_in_managed' );
+		$this->assertStringContainsString( 'disabled', $output );
+		$this->assertStringContainsString( 'Managed elsewhere.', $output );
+		$this->assertStringNotContainsString( 'value="123"', $output );
+	}
+	// Without a host plugin the field is editable.
+	public function test_refresh_field_not_managed() {
+		update_option( 'indieauth_refresh_expires_in', 123 );
+		ob_start();
+		\IndieAuth\WP_Admin\Settings_Fields::render_refresh_expires_in_field();
+		$output = ob_get_clean();
+		$this->assertStringNotContainsString( 'disabled', $output );
+		$this->assertStringContainsString( 'value="123"', $output );
+		$this->assertStringContainsString( 'max="7776000"', $output );
+	}
 }

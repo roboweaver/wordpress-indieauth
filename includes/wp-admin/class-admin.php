@@ -67,9 +67,18 @@ class Admin {
 				'description'       => \__( 'IndieAuth Refresh Token Lifetime', 'indieauth' ),
 				'show_in_rest'      => false,
 				'default'           => 0,
-				'sanitize_callback' => 'absint',
+				'sanitize_callback' => array( self::class, 'sanitize_refresh_expires_in' ),
 			)
 		);
+	}
+	/**
+	 * Sanitize the refresh token lifetime: a whole number of seconds, at most 90 days.
+	 *
+	 * @param mixed $value Submitted value.
+	 * @return int
+	 */
+	public static function sanitize_refresh_expires_in( $value ) {
+		return min( \absint( $value ), (int) INDIEAUTH_REFRESH_MAX_LIFETIME );
 	}
 
 	/**
