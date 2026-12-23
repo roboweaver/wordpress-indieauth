@@ -20,6 +20,11 @@ class Test_IndieAuth extends WP_UnitTestCase {
 		$this->assertFalse( \function_exists( 'IndieAuth\Development\allow_unsafe_http_request_urls' ) );
 	}
 
+	// Including indieauth.php a second time returns without redeclaring anything.
+	public function test_second_include_returns() {
+		$this->assertNull( include dirname( __DIR__, 4 ) . '/indieauth.php' );
+	}
+
 	// The cleanup job moves the tokens that are still in user meta, and leaves the codes there.
 	public function test_cleanup_moves_tokens_from_user_meta() {
 		$user_id = self::factory()->user->create();

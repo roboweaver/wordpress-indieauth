@@ -150,7 +150,7 @@ trait Token_Management {
 		$this->refresh_tokens->set_user( $user );
 		$expires_in = array_key_exists( 'expires_in', $token ) ? $token['expires_in'] : null;
 
-		return $this->refresh_tokens->set( $refresh, $expires_in + 300 );
+		return $this->refresh_tokens->set( $refresh, \IndieAuth\indieauth_get_refresh_lifetime( (int) $expires_in ) );
 	}
 
 	/**

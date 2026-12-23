@@ -59,6 +59,17 @@ class Admin {
 				'default'      => 2 * WEEK_IN_SECONDS,
 			)
 		);
+		\register_setting(
+			'indieauth',
+			'indieauth_refresh_expires_in',
+			array(
+				'type'              => 'integer',
+				'description'       => \__( 'IndieAuth Refresh Token Lifetime', 'indieauth' ),
+				'show_in_rest'      => false,
+				'default'           => 0,
+				'sanitize_callback' => 'absint',
+			)
+		);
 	}
 
 	/**

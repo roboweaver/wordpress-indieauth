@@ -455,6 +455,83 @@ class Test_Token_Controller extends WP_UnitTestCase {
 	}
 
 
+	// Redeems an auth code and returns the stored refresh token.
+	protected function issued_refresh_token() {
+		$response = $this->create_form(
+			'POST',
+			array(
+				'grant_type'   => 'authorization_code',
+				'code'         => $this->set_auth_code(),
+				'client_id'    => 'https://app.example.com',
+				'redirect_uri' => 'https://app.example.com/redirect',
+			)
+		);
+		$this->assertEquals( 200, $response->get_status() );
+		$data    = $response->get_data();
+		$refresh = $this->get_refresh_token( $data['refresh_token'] );
+		$this->assertIsArray( $refresh );
+		return array( $refresh, (int) $data['expires_in'], $data['refresh_token'] );
+	}
+
+	// With nothing configured, the refresh token lasts the access lifetime plus 5 minutes.
+	public function test_refresh_token_default_lifetime() {
+		list( $refresh, $expires_in ) = $this->issued_refresh_token();
+		$this->assertSame( $refresh['iat'] + $expires_in + 300, $refresh['exp'] );
+	}
+
+	// A saved indieauth_refresh_expires_in sets the lifetime.
+	public function test_refresh_token_option_lifetime() {
+		update_option( 'indieauth_refresh_expires_in', 30 * DAY_IN_SECONDS );
+		list( $refresh ) = $this->issued_refresh_token();
+		$this->assertSame( $refresh['iat'] + 30 * DAY_IN_SECONDS, $refresh['exp'] );
+	}
+
+	// The filter wins over the saved option.
+	public function test_refresh_token_filter_lifetime() {
+		update_option( 'indieauth_refresh_expires_in', 30 * DAY_IN_SECONDS );
+		$filter = static function () {
+			return 40 * DAY_IN_SECONDS;
+		};
+		add_filter( 'indieauth_refresh_expires_in', $filter );
+		list( $refresh ) = $this->issued_refresh_token();
+		remove_filter( 'indieauth_refresh_expires_in', $filter );
+		$this->assertSame( $refresh['iat'] + 40 * DAY_IN_SECONDS, $refresh['exp'] );
+	}
+
+	// A value below the access lifetime plus 5 minutes is raised to it.
+	public function test_refresh_token_lifetime_floor() {
+		update_option( 'indieauth_refresh_expires_in', 60 );
+		list( $refresh, $expires_in ) = $this->issued_refresh_token();
+		$this->assertSame( $refresh['iat'] + $expires_in + 300, $refresh['exp'] );
+		$filter = static function () {
+			return 1;
+		};
+		add_filter( 'indieauth_refresh_expires_in', $filter );
+		list( $refresh, $expires_in ) = $this->issued_refresh_token();
+		remove_filter( 'indieauth_refresh_expires_in', $filter );
+		$this->assertSame( $refresh['iat'] + $expires_in + 300, $refresh['exp'] );
+	}
+
+	// A refresh grant issues a new refresh token with a fresh lifetime (idle limit).
+	public function test_refresh_grant_issues_fresh_lifetime() {
+		update_option( 'indieauth_refresh_expires_in', 30 * DAY_IN_SECONDS );
+		$old_token = $this->set_refresh_token(); // Stored without exp.
+		$response  = $this->create_form(
+			'POST',
+			array(
+				'grant_type'    => 'refresh_token',
+				'refresh_token' => $old_token,
+				'client_id'     => static::$refresh_token['client_id'],
+			)
+		);
+		$this->assertEquals( 200, $response->get_status() );
+		$data = $response->get_data();
+		$this->assertNotSame( $old_token, $data['refresh_token'] );
+		$new = $this->get_refresh_token( $data['refresh_token'] );
+		$this->assertGreaterThan( static::$refresh_token['iat'], $new['iat'] );
+		$this->assertSame( $new['iat'] + 30 * DAY_IN_SECONDS, $new['exp'] );
+	}
+
 	// Redeems a code carrying auth_time and returns the response data.
 	protected function redeem_code_with( $extra ) {
 		$tokens = new Token_User( '_indieauth_code_' );

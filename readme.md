@@ -99,6 +99,8 @@ To log what happens or to send notifications, the plugin fires these actions:
 * `indieauth_token_revoked( $token, $user_id )` when a token was revoked by the app or in the admin
 * `indieauth_error( $response )` when a request was answered with an error
 
+The lifetime of a refresh token is the option `indieauth_refresh_expires_in` (seconds, set under Settings > IndieAuth) or the filter `indieauth_refresh_expires_in( $seconds, $expires_in )`. Unset or 0 means the access token lifetime plus 5 minutes, and a lower value is raised to that. The function `\IndieAuth\indieauth_get_refresh_lifetime( $expires_in )` returns the result. Every refresh issues a new refresh token with a fresh lifetime, so the setting limits how long an app can be idle, not how long a session lasts.
+
 `$token` is the data stored with the code or token, never the code or token itself. Its `uuid` stays the same from the approval to the revocation. `indieauth_error` can be triggered by anonymous requests, so limit what you store.
 
 ### What if I just want to use the REST API without OAuth exchange?
@@ -200,6 +202,9 @@ In version 2.0, we added an IndieAuth endpoint to this plugin, which previously 
 Project and support maintained on github at [indieweb/wordpress-indieauth](https://github.com/indieweb/wordpress-indieauth).
 
 ### Unreleased
+* Add the `indieauth_refresh_expires_in` option and filter, and `indieauth_get_refresh_lifetime()`, to set the lifetime of refresh tokens (an idle limit, since each refresh issues a new token). Default is unchanged.
+* Return early when `indieauth.php` is loaded a second time, so a bundled copy and an activated copy do not collide.
+* Version 5.1.0.2-accuweaver.
 * Add the `indieauth_redirect_notice` filter to change or remove the notice about the redirect URL on the consent screen (#390)
 
 * Do not warn that the redirect URL does not match the client ID when the client publishes that redirect URL in its client metadata (#390)

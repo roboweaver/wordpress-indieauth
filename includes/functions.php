@@ -6,6 +6,32 @@
  */
 
 namespace IndieAuth;
+if ( ! function_exists( 'IndieAuth\indieauth_get_refresh_lifetime' ) ) {
+	/**
+	 * Get the lifetime of a refresh token in seconds.
+	 *
+	 * Uses the `indieauth_refresh_expires_in` option, and the filter of the same name.
+	 * Unset or 0 means the access token lifetime plus 5 minutes. The result is never
+	 * lower than that. A new refresh token is issued on every refresh, so this limits
+	 * the time a client can be idle, not the length of a session.
+	 *
+	 * @param int|null $expires_in Lifetime of the access token in seconds.
+	 * @return int Lifetime of the refresh token in seconds.
+	 */
+	function indieauth_get_refresh_lifetime( $expires_in ) {
+		$floor      = (int) $expires_in + 300;
+		$configured = (int) \get_option( 'indieauth_refresh_expires_in', 0 );
+		$value      = $configured > 0 ? $configured : $floor;
+		/**
+		 * Filters the lifetime of a refresh token.
+		 *
+		 * @param int $value      Lifetime in seconds.
+		 * @param int $expires_in Lifetime of the access token in seconds.
+		 */
+		$value = (int) \apply_filters( 'indieauth_refresh_expires_in', $value, (int) $expires_in );
+		return max( $floor, $value );
+	}
+}
 
 if ( ! function_exists( 'IndieAuth\parse_link_rels' ) ) {
 	/**

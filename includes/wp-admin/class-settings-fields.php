@@ -66,6 +66,14 @@ class Settings_Fields {
 			'indieauth_endpoint',
 			array( 'label_for' => 'indieauth_expires_in' )
 		);
+		\add_settings_field(
+			'indieauth_refresh_expires_in',
+			\__( 'Refresh Token Lifetime', 'indieauth' ),
+			array( self::class, 'render_refresh_expires_in_field' ),
+			'indieauth',
+			'indieauth_endpoint',
+			array( 'label_for' => 'indieauth_refresh_expires_in' )
+		);
 	}
 
 	/**
@@ -132,5 +140,15 @@ class Settings_Fields {
 			\esc_attr( \get_option( 'indieauth_expires_in', 2 * WEEK_IN_SECONDS ) )
 		);
 		echo '<p class="description">' . \esc_html__( 'Set the Number of Seconds until a Token expires (Default is Two Weeks). 0 to Disable Expiration.', 'indieauth' ) . '</p>';
+	}
+	/**
+	 * Render refresh token lifetime field.
+	 */
+	public static function render_refresh_expires_in_field() {
+		\printf(
+			'<input id="indieauth_refresh_expires_in" name="indieauth_refresh_expires_in" type="number" min="0" value="%s" />',
+			\esc_attr( \get_option( 'indieauth_refresh_expires_in', 0 ) )
+		);
+		echo '<p class="description">' . \esc_html__( 'Set the Number of Seconds a Refresh Token stays valid. Every refresh issues a new refresh token, so this is the longest time an app can be idle before the user has to sign in again. 0 = access token lifetime + 5 minutes.', 'indieauth' ) . '</p>';
 	}
 }
