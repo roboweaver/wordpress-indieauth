@@ -206,6 +206,7 @@ Project and support maintained on github at [indieweb/wordpress-indieauth](https
 * Return early when `indieauth.php` is loaded a second time, so a bundled copy and an activated copy do not collide.
 * Cap the refresh token lifetime at 90 days (`INDIEAUTH_REFRESH_MAX_LIFETIME`), on save and when read. Add the `indieauth_refresh_expires_in_managed` filter so a host plugin can lock the settings field.
 * Version 5.1.0.3-accuweaver.
+* Add the `indieauth_authorization_client_info` action to the consent screen, so a host plugin can add a line under the client name.
 * Add the `indieauth_redirect_notice` filter to change or remove the notice about the redirect URL on the consent screen (#390)
 
 * Do not warn that the redirect URL does not match the client ID when the client publishes that redirect URL in its client metadata (#390)

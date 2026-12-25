@@ -26,6 +26,15 @@ $current_user = wp_get_current_user();
 			);
 			?>
 		</strong>
+		<?php
+			/**
+			 * Fires inside the client info block, after the "wants to access your site" line. Output escaped HTML.
+			 *
+			 * @param string $client_id    The client identifier URL.
+			 * @param string $redirect_uri The redirect URI.
+			 */
+			do_action( 'indieauth_authorization_client_info', $client_id, $redirect_uri );
+		?>
 		</div>
 		<div class="user-info">
 		<?php
